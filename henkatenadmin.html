@@ -1,4 +1,4 @@
-<!doctype html>
+<!doctype html><!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -2492,6 +2492,17 @@ function getKey(elementId) {
     return `${date}_${factory}_${shift}_${elementId}`;
 }
 
+function getCirclePhotoKey(elementId, isGlobal = false) {
+    const factory = document.getElementById("factorySelect").value;
+    const shift = currentShift;
+    if (isGlobal) {
+        return `circle_GLOBAL_${factory}_${shift}_${elementId}`;
+    } else {
+        const date = document.getElementById("tanggalHari").value;
+        return `circle_${date}_${factory}_${shift}_${elementId}`;
+    }
+}
+
 function getRectanglePhotoKey(elementId, isGlobal = false) {
     const factory = document.getElementById("factorySelect").value;
     if (isGlobal) {
@@ -2708,18 +2719,6 @@ function uploadPhotoToCircle(circle, machineIndex, circleIndex, currentName = ''
         input.click();
         setTimeout(() => input.remove(), 100);
     };
-}
-
-// ==================== FUNGSI FOTO CIRCLE (YANG SUDAH ADA) ====================
-function getCirclePhotoKey(elementId, isGlobal = false) {
-    const factory = document.getElementById("factorySelect").value;
-    const shift = currentShift;
-    if (isGlobal) {
-        return `circle_GLOBAL_${factory}_${shift}_${elementId}`;
-    } else {
-        const date = document.getElementById("tanggalHari").value;
-        return `circle_${date}_${factory}_${shift}_${elementId}`;
-    }
 }
 
 async function savePhoto(elementId, photoData, isGlobal = false) {
@@ -3710,13 +3709,17 @@ function startRightAutoScroll() {
     }, 16);
 }
 
-// ==================== MACHINE FUNCTIONS ====================
+// ==================== MACHINE FUNCTIONS - FIXED ====================
 function getMachineNameById(id, factory) {
     let currentId = 1;
     const groups = factoryConfig[factory] || [];
+    
+    // Loop melalui semua group termasuk Key Persons
     for (const group of groups) {
         for (const machine of group.machines) {
-            if (currentId === id) return machine;
+            if (currentId === id) {
+                return machine;
+            }
             currentId++;
         }
     }
@@ -3822,14 +3825,25 @@ function renderMachines() {
     let globalMachineIndex = 1;
     const isCombinedFactory = factory === "Factory 3 & 4";
     
+    // Simpan mapping machine name ke index untuk referensi
+    window.machineNameToIndex = {};
+    
     const keyPersonsGroup = groups.find(g => g.title.includes("Key Persons"));
     
     if (keyPersonsGroup) {
         if (factory === "Factory 2") {
             renderKeyPersons(keyPersonsGroup, keyContainer, factory, globalMachineIndex);
+            // Mapping untuk Key Persons
+            keyPersonsGroup.machines.forEach((machineName, idx) => {
+                window.machineNameToIndex[machineName] = globalMachineIndex + idx;
+            });
             globalMachineIndex += keyPersonsGroup.machines.length;
         } else if (isCombinedFactory) {
             renderKeyPersons(keyPersonsGroup, container, factory, globalMachineIndex);
+            // Mapping untuk Key Persons
+            keyPersonsGroup.machines.forEach((machineName, idx) => {
+                window.machineNameToIndex[machineName] = globalMachineIndex + idx;
+            });
             globalMachineIndex += keyPersonsGroup.machines.length;
         }
     }
@@ -3854,9 +3868,16 @@ function renderMachines() {
             }
         }
         
+        // Mapping untuk mesin di group ini
+        group.machines.forEach((machineName, idx) => {
+            window.machineNameToIndex[machineName] = globalMachineIndex + idx;
+        });
+        
         renderMachineGroup(group, container, factory, globalMachineIndex);
         globalMachineIndex += group.machines.length;
     });
+    
+    console.log('Machine name mapping:', window.machineNameToIndex);
     
     requestAnimationFrame(() => {
         setTimeout(() => {
@@ -4000,11 +4021,18 @@ async function updateMachineLights() {
         }
     });
     
-    let totalMachines = 0;
-    (factoryConfig[factory] || []).forEach(g => totalMachines += g.machines.length);
+    // Kumpulkan semua mesin dari semua group termasuk Key Persons
+    const groups = factoryConfig[factory] || [];
+    const allMachines = [];
     
-    for(let i = 1; i <= totalMachines; i++) {
-        const machineName = getMachineNameById(i, factory);
+    groups.forEach(group => {
+        group.machines.forEach(machineName => {
+            allMachines.push(machineName);
+        });
+    });
+    
+    for (let i = 1; i <= allMachines.length; i++) {
+        const machineName = allMachines[i-1];
         const status = await idbKeyval.get(getKey(`status-${i}`));
         
         if (status && status !== 'normal') {
@@ -4110,7 +4138,7 @@ async function handleStatusChange(machineId, status) {
     localStorage.setItem('henkaten_last_update', Date.now().toString());
 }
 
-// ==================== DETAILED REPORT ====================
+// ==================== DETAILED REPORT - FIXED ====================
 async function generateDetailedReport() {
     const factory = document.getElementById("factorySelect").value;
     const date = document.getElementById("tanggalHari").value;
@@ -4122,6 +4150,11 @@ async function generateDetailedReport() {
     const key = getKey("logData");
     const logs = await idbKeyval.get(key) || [];
     const todayLogs = logs.filter(log => log.tanggal === date);
+    
+    // Urutkan logs berdasarkan waktu
+    todayLogs.sort((a, b) => {
+        return (a.waktu_mulai || '').localeCompare(b.waktu_mulai || '');
+    });
     
     todayLogs.forEach((log, index) => {
         const row = tbody.insertRow();
@@ -4164,39 +4197,46 @@ async function generateDetailedReport() {
         `;
     });
     
-    let machineIndex = 0;
+    // Tampilkan status mesin yang bermasalah tanpa log
     const groups = factoryConfig[factory] || [];
+    const allMachines = [];
     
-    for (const group of groups) {
-        if (group.title.includes("Key Persons")) continue;
+    // Kumpulkan semua mesin dari semua group termasuk Key Persons
+    groups.forEach(group => {
+        group.machines.forEach(machineName => {
+            allMachines.push(machineName);
+        });
+    });
+    
+    for (const machineName of allMachines) {
+        // Cari index mesin dari mapping
+        const machineIndex = window.machineNameToIndex?.[machineName] || 
+                            allMachines.indexOf(machineName) + 1;
         
-        for (const machineName of group.machines) {
-            machineIndex++;
-            const status = await idbKeyval.get(getKey(`status-${machineIndex}`)) || 'normal';
-            const hasLog = todayLogs.some(log => log.lokasi === machineName);
+        const status = await idbKeyval.get(getKey(`status-${machineIndex}`)) || 'normal';
+        const hasLog = todayLogs.some(log => log.lokasi === machineName);
+        
+        if (status !== 'normal' && !hasLog) {
+            const row = tbody.insertRow();
+            row.style.background = 'rgba(255, 128, 0, 0.05)';
             
-            if (status !== 'normal' && !hasLog) {
-                const row = tbody.insertRow();
-                row.style.background = 'rgba(255, 128, 0, 0.05)';
-                
-                row.innerHTML = `
-                    <td>${rowNumber++}</td>
-                    <td>${date}</td>
-                    <td>-</td>
-                    <td>-</td>
-                    <td>-</td>
-                    <td><span style="background: #e74c3c; color: white; padding: 3px 10px; border-radius: 12px;">ACTIVE</span></td>
-                    <td>${currentShift}</td>
-                    <td>${factory}</td>
-                    <td><strong>${machineName}</strong></td>
-                    <td><span class="status-${status}">${status}</span></td>
-                    <td>Machine in ${status} status (no log)</td>
-                    <td>-</td>
-                    <td>
-                        <button class="report-action-btn" onclick="quickAddLog('${machineName}', '${status}')" style="background: #3498db; color: white;">Add Log</button>
-                    </td>
-                `;
-            }
+            row.innerHTML = `
+                <td>${rowNumber++}</td>
+                <td>${date}</td>
+                <td>-</td>
+                <td>-</td>
+                <td>-</td>
+                <td><span style="background: #e74c3c; color: white; padding: 3px 10px; border-radius: 12px;">ACTIVE</span></td>
+                <td>${currentShift}</td>
+                <td>${factory}</td>
+                <td><strong>${machineName}</strong></td>
+                <td><span class="status-${status}">${status}</span></td>
+                <td>Machine in ${status} status (no log)</td>
+                <td>-</td>
+                <td>
+                    <button class="report-action-btn" onclick="quickAddLog('${machineName}', '${status}')" style="background: #3498db; color: white;">Add Log</button>
+                </td>
+            `;
         }
     }
     
