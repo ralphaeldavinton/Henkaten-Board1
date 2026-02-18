@@ -2492,6 +2492,225 @@ function getKey(elementId) {
     return `${date}_${factory}_${shift}_${elementId}`;
 }
 
+function getRectanglePhotoKey(elementId, isGlobal = false) {
+    const factory = document.getElementById("factorySelect").value;
+    if (isGlobal) {
+        return `rectangle_GLOBAL_${factory}_${elementId}`;
+    } else {
+        const date = document.getElementById("tanggalHari").value;
+        return `rectangle_${date}_${factory}_${elementId}`;
+    }
+}
+
+// ==================== FOTO FUNCTIONS - FIXED: FOTO MESIN TIDAK ILANG ====================
+async function saveMachinePhoto(rectangleId, photoData, isGlobal = false) {
+    if (!requireAdminAccess()) return;
+    
+    const factory = document.getElementById("factorySelect").value;
+    
+    let key;
+    if (isGlobal) {
+        key = `machine_GLOBAL_${factory}_${rectangleId}`;
+    } else {
+        const date = document.getElementById("tanggalHari").value;
+        key = `machine_${date}_${factory}_${rectangleId}`;
+    }
+    
+    console.log(`📸 SAVING MACHINE PHOTO: ${key}`);
+    
+    try {
+        await idbKeyval.set(key, photoData);
+        localStorage.setItem(key, photoData);
+        
+        // Hapus foto dengan tanggal lain untuk mesin yang sama
+        await deleteOtherDateMachinePhotos(rectangleId, factory);
+        
+        showNotification(`Machine photo saved!`, 'success');
+        localStorage.setItem('henkaten_last_update', Date.now().toString());
+    } catch (error) {
+        console.error('Error saving machine photo:', error);
+        showNotification('Failed to save machine photo', 'error');
+    }
+}
+
+async function deleteOtherDateMachinePhotos(rectangleId, factory) {
+    try {
+        const allKeys = await idbKeyval.keys();
+        const keysToDelete = allKeys.filter(key => 
+            key.includes('machine_') && 
+            !key.includes('GLOBAL') &&
+            key.includes(factory) && 
+            key.includes(rectangleId)
+        );
+        
+        for (const oldKey of keysToDelete) {
+            await idbKeyval.del(oldKey);
+            localStorage.removeItem(oldKey);
+            console.log(`🗑️ Deleted old machine photo: ${oldKey}`);
+        }
+    } catch (error) {
+        console.error('Error deleting old machine photos:', error);
+    }
+}
+
+async function loadMachinePhoto(rectangleId, targetElementId = null) {
+    const factory = document.getElementById("factorySelect").value;
+    const element = targetElementId ? 
+        document.getElementById(targetElementId) : 
+        document.getElementById(rectangleId);
+    
+    if (!element) {
+        console.error(`Element ${targetElementId || rectangleId} not found`);
+        return null;
+    }
+    
+    console.log(`🔵 LOADING MACHINE PHOTO: ${rectangleId}`);
+    
+    let photoData = null;
+    
+    // Coba ambil foto dengan tanggal hari ini
+    const date = document.getElementById("tanggalHari").value;
+    const dateKey = `machine_${date}_${factory}_${rectangleId}`;
+    photoData = localStorage.getItem(dateKey);
+    if (!photoData) photoData = await idbKeyval.get(dateKey);
+    
+    // Jika tidak ada, coba ambil foto global
+    if (!photoData) {
+        const globalKey = `machine_GLOBAL_${factory}_${rectangleId}`;
+        photoData = localStorage.getItem(globalKey);
+        if (!photoData) photoData = await idbKeyval.get(globalKey);
+    }
+    
+    if (photoData) {
+        // Bersihkan elemen dan tampilkan gambar
+        element.innerHTML = '';
+        const img = document.createElement('img');
+        img.src = photoData;
+        img.style.width = '100%';
+        img.style.height = '100%';
+        img.style.objectFit = 'cover';
+        img.style.borderRadius = '4px';
+        element.appendChild(img);
+        element.classList.remove('empty');
+        return photoData;
+    } else {
+        element.innerHTML = '';
+        element.classList.add('empty');
+        return null;
+    }
+}
+
+async function uploadMachinePhoto(inputElement, rectangleId) {
+    if (!requireAdminAccess()) return;
+    
+    const file = inputElement.files[0];
+    if (!file) return;
+    
+    const factory = document.getElementById("factorySelect").value;
+    
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+        const photoData = event.target.result;
+        const element = document.getElementById(rectangleId);
+        const currentDate = document.getElementById("tanggalHari").value;
+        
+        if (element) {
+            element.innerHTML = '';
+            const img = document.createElement('img');
+            img.src = photoData;
+            img.style.width = '100%';
+            img.style.height = '100%';
+            img.style.objectFit = 'cover';
+            img.style.borderRadius = '4px';
+            element.appendChild(img);
+            element.classList.remove('empty');
+        }
+        
+        const choice = confirm(
+            `📦 SAVE MACHINE PHOTO - ${factory}:\n\n` +
+            `• Click "OK"     = Only for date ${currentDate}\n` +
+            `• Click "Cancel" = For ALL dates`
+        );
+        
+        await saveMachinePhoto(rectangleId, photoData, !choice);
+        inputElement.value = '';
+        localStorage.setItem('henkaten_last_update', Date.now().toString());
+    };
+    reader.readAsDataURL(file);
+}
+
+// ==================== UPLOAD PHOTO TO CIRCLE - FIXED: TIDAK RECURSIVE ====================
+function uploadPhotoToCircle(circle, machineIndex, circleIndex, currentName = '') {
+    if (!requireAdminAccess()) return;
+    
+    const circleId = `circlePreview-${machineIndex}-${circleIndex}`;
+    
+    // SET ID
+    circle.id = circleId;
+    
+    // HAPUS EVENT LISTENER LAMA
+    const newCircle = circle.cloneNode(true);
+    circle.parentNode.replaceChild(newCircle, circle);
+    
+    // PASANG EVENT LISTENER BARU
+    newCircle.onclick = function(e) {
+        e.stopPropagation();
+        
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.style.display = 'none';
+        
+        input.onchange = async function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            const reader = new FileReader();
+            reader.onload = async function(event) {
+                const photoData = event.target.result;
+                
+                // TAMPILKAN GAMBAR
+                newCircle.innerHTML = '';
+                const img = document.createElement('img');
+                img.src = photoData;
+                img.style.width = '100%';
+                img.style.height = '100%';
+                img.style.objectFit = 'cover';
+                img.style.borderRadius = '50%';
+                newCircle.appendChild(img);
+                
+                // TAMBAH CLASS
+                newCircle.classList.remove('empty', 'has-name');
+                newCircle.classList.add('has-image');
+                
+                // SAVE
+                const choice = confirm(
+                    `💠 SAVE CIRCLE PHOTO:\n\n` +
+                    `• OK = Only for today\n` +
+                    `• Cancel = ALL dates`
+                );
+                
+                await savePhoto(circleId, photoData, !choice);
+                localStorage.setItem('henkaten_last_update', Date.now().toString());
+                
+                showNotification('Photo uploaded successfully!', 'success');
+                
+                // PASANG ULANG EVENT CLICK BIAR BISA UPLOAD LAGI
+                newCircle.onclick = function(e) {
+                    e.stopPropagation();
+                    uploadPhotoToCircle(newCircle, machineIndex, circleIndex, currentName);
+                };
+            };
+            reader.readAsDataURL(file);
+        };
+        
+        document.body.appendChild(input);
+        input.click();
+        setTimeout(() => input.remove(), 100);
+    };
+}
+
+// ==================== FUNGSI FOTO CIRCLE (YANG SUDAH ADA) ====================
 function getCirclePhotoKey(elementId, isGlobal = false) {
     const factory = document.getElementById("factorySelect").value;
     const shift = currentShift;
@@ -2503,17 +2722,6 @@ function getCirclePhotoKey(elementId, isGlobal = false) {
     }
 }
 
-function getRectanglePhotoKey(elementId, isGlobal = false) {
-    const factory = document.getElementById("factorySelect").value;
-    if (isGlobal) {
-        return `rectangle_GLOBAL_${factory}_${elementId}`;
-    } else {
-        const date = document.getElementById("tanggalHari").value;
-        return `rectangle_${date}_${factory}_${elementId}`;
-    }
-}
-
-// ==================== FOTO FUNCTIONS - FIXED: FOTO TIDAK ILANG ====================
 async function savePhoto(elementId, photoData, isGlobal = false) {
     if (!requireAdminAccess()) return;
     
@@ -2697,121 +2905,6 @@ async function loadPhoto(elementId, targetElementId = null) {
         }
         return null;
     }
-}
-
-// ==================== UPLOAD PHOTO TO CIRCLE - FIXED: TIDAK RECURSIVE ====================
-// ==================== UPLOAD PHOTO TO CIRCLE - FIXED! BISA UPLOAD BERKALI-KALI ====================
-function uploadPhotoToCircle(circle, machineIndex, circleIndex, currentName = '') {
-    if (!requireAdminAccess()) return;
-    
-    const circleId = `circlePreview-${machineIndex}-${circleIndex}`;
-    
-    // SET ID
-    circle.id = circleId;
-    
-    // HAPUS EVENT LISTENER LAMA
-    const newCircle = circle.cloneNode(true);
-    circle.parentNode.replaceChild(newCircle, circle);
-    
-    // PASANG EVENT LISTENER BARU
-    newCircle.onclick = function(e) {
-        e.stopPropagation();
-        
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = 'image/*';
-        input.style.display = 'none';
-        
-        input.onchange = async function(e) {
-            const file = e.target.files[0];
-            if (!file) return;
-            
-            const reader = new FileReader();
-            reader.onload = async function(event) {
-                const photoData = event.target.result;
-                
-                // TAMPILKAN GAMBAR
-                newCircle.innerHTML = '';
-                const img = document.createElement('img');
-                img.src = photoData;
-                img.style.width = '100%';
-                img.style.height = '100%';
-                img.style.objectFit = 'cover';
-                img.style.borderRadius = '50%';
-                newCircle.appendChild(img);
-                
-                // TAMBAH CLASS
-                newCircle.classList.remove('empty', 'has-name');
-                newCircle.classList.add('has-image');
-                
-                // SAVE
-                const choice = confirm(
-                    `💠 SAVE CIRCLE PHOTO:\n\n` +
-                    `• OK = Only for today\n` +
-                    `• Cancel = ALL dates`
-                );
-                
-                await savePhoto(circleId, photoData, !choice);
-                localStorage.setItem('henkaten_last_update', Date.now().toString());
-                
-                showNotification('Photo uploaded successfully!', 'success');
-                
-                // 🟢🟢🟢 INI BARIS YANG LO BUTUHIN! 🟢🟢🟢
-                // PASANG ULANG EVENT CLICK BIAR BISA UPLOAD LAGI
-                newCircle.onclick = function(e) {
-                    e.stopPropagation();
-                    uploadPhotoToCircle(newCircle, machineIndex, circleIndex, currentName);
-                };
-            };
-            reader.readAsDataURL(file);
-        };
-        
-        document.body.appendChild(input);
-        input.click();
-        setTimeout(() => input.remove(), 100);
-    };
-}
-// ==================== UPLOAD RECTANGLE PHOTO ====================
-async function uploadRectanglePhoto(inputElement, rectangleId) {
-    if (!requireAdminAccess()) return;
-    
-    const file = inputElement.files[0];
-    if (!file) return;
-    
-    const factory = document.getElementById("factorySelect").value;
-    
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-        const photoData = event.target.result;
-        const element = document.getElementById(rectangleId);
-        const currentDate = document.getElementById("tanggalHari").value;
-        
-        if (element) {
-            element.innerHTML = '';
-            const img = document.createElement('img');
-            img.src = photoData;
-            img.style.width = '100%';
-            img.style.height = '100%';
-            img.style.objectFit = 'cover';
-            element.appendChild(img);
-            element.classList.remove('empty');
-        }
-        
-        const choice = confirm(
-            `📦 SAVE RECTANGLE PHOTO - ${factory}:\n\n` +
-            `• Click "OK"     = Only for date ${currentDate}\n` +
-            `• Click "Cancel" = For ALL dates (SAME for all shifts)`
-        );
-        
-        await savePhoto(rectangleId, photoData, !choice);
-        inputElement.value = '';
-        localStorage.setItem('henkaten_last_update', Date.now().toString());
-    };
-    reader.readAsDataURL(file);
-}
-
-function handleRectangleUpload(input, rectangleId) {
-    uploadRectanglePhoto(input, rectangleId);
 }
 
 // ==================== UPLOAD STRUKTUR ORGANISASI ====================
@@ -3860,7 +3953,7 @@ function renderMachineGroup(group, targetContainer, factory, startIndex) {
             </select>
             <div class="rectangle-upload empty" id="rectangle-${idx}" onclick="document.getElementById('fileRectangle-${idx}').click()">
             </div>
-            <input type="file" accept="image/*" id="fileRectangle-${idx}" class="second" style="display: none;" onchange="handleRectangleUpload(this, 'rectangle-${idx}')">
+            <input type="file" accept="image/*" id="fileRectangle-${idx}" class="second" style="display: none;" onchange="uploadMachinePhoto(this, 'rectangle-${idx}')">
             <div class="circle-wrapper">
                 ${circlesHTML}
             </div>
@@ -4814,7 +4907,8 @@ async function loadAllData() {
             }
         }
         
-        loadPromises.push(loadPhoto(`fileRectangle-${i}`, `rectangle-${i}`));
+        // Load machine photo menggunakan fungsi baru
+        loadPromises.push(loadMachinePhoto(`rectangle-${i}`, `rectangle-${i}`));
         
         for(let j = 1; j <= 3; j++){
             const circleId = `circlePreview-${i}-${j}`;
@@ -4934,6 +5028,5 @@ window.addEventListener('beforeunload', function() {
     if (sessionTimeout) clearTimeout(sessionTimeout);
 });
 </script>
-
 </body>
-</html> 
+</html>
